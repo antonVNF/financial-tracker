@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"financial-tracker/internal/auth"
 	"financial-tracker/internal/handlers"
 	"financial-tracker/internal/repository"
 	"fmt"
@@ -34,6 +35,10 @@ func main() {
 		log.Fatal("DATABASE_URL environment variable not set")
 	}
 
+	if os.Getenv("JWT_PHRASE") == "" {
+		log.Fatal("JWT_PHRASE environment variable is not set")
+	}
+
 	cfg, err := pgxpool.ParseConfig(dbUrl)
 	pool, err := repository.NewDB(ctx, cfg)
 	if err != nil {
@@ -58,13 +63,15 @@ func main() {
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	http.HandleFunc("POST /transactions", handler.Create())
-	http.HandleFunc("GET /transactions", handler.GetAll())
-	http.HandleFunc("GET /transactions/{id}", handler.GetByID())
-	http.HandleFunc("PUT /transactions/{id}", handler.Update())
-	http.HandleFunc("DELETE /transactions/{id}", handler.Delete())
-	http.HandleFunc("GET /balance", handler.GetBalance())
-	http.HandleFunc("GET /stats/categories", handler.GetCategoryStats())
+	http.HandleFunc("POST /transactions", auth.AuthMiddleware(handler.Create()))
+	http.HandleFunc("GET /transactions", auth.AuthMiddleware(handler.GetAll()))
+	http.HandleFunc("GET /transactions/{id}", auth.AuthMiddleware(handler.GetByID()))
+	http.HandleFunc("PUT /transactions/{id}", auth.AuthMiddleware(handler.Update()))
+	http.HandleFunc("DELETE /transactions/{id}", auth.AuthMiddleware(handler.Delete()))
+	http.HandleFunc("GET /balance", auth.AuthMiddleware(handler.GetBalance()))
+	http.HandleFunc("GET /stats/categories", auth.AuthMiddleware(handler.GetCategoryStats()))
+	http.HandleFunc("POST /registration", handler.CreateUser())
+	http.HandleFunc("POST /login", handler.LoginHandler())
 
 	srv := http.Server{Addr: ":8080", Handler: nil}
 

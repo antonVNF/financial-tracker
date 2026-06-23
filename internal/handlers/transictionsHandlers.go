@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"financial-tracker/internal/auth"
 	"financial-tracker/internal/models"
 	"financial-tracker/internal/repository"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type TransactionHandler struct {
@@ -32,6 +34,8 @@ func (h *TransactionHandler) Create() http.HandlerFunc {
 			return
 		}
 
+		userId := r.Context().Value(auth.UserIdKey).(int64)
+
 		var tx models.Transaction
 		if err := json.NewDecoder(r.Body).Decode(&tx); err != nil {
 			h.logger.Warn("failed to decode request body", "error", err)
@@ -45,15 +49,15 @@ func (h *TransactionHandler) Create() http.HandlerFunc {
 			return
 		}
 
-		if err := h.repo.Create(r.Context(), tx); err != nil {
+		createdTx, err := h.repo.Create(r.Context(), tx, userId)
+		if err != nil {
 			h.logger.Error("failed to create transaction", "error", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(tx); err != nil {
+		if err := json.NewEncoder(w).Encode(createdTx); err != nil {
 			h.logger.Error("failed to encode response", "error", err)
 		}
 	}
@@ -68,6 +72,8 @@ func (h *TransactionHandler) GetAll() http.HandlerFunc {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+
+		userId := r.Context().Value(auth.UserIdKey).(int64)
 
 		query := r.URL.Query()
 		startDate := query.Get("startDate")
@@ -126,7 +132,7 @@ func (h *TransactionHandler) GetAll() http.HandlerFunc {
 			Offset:    offset,
 		}
 
-		transactions, err := h.repo.GetAll(r.Context(), filter)
+		transactions, err := h.repo.GetAll(r.Context(), filter, userId)
 		if err != nil {
 			h.logger.Error("failed to fetch transactions", "error", err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -166,7 +172,9 @@ func (h *TransactionHandler) GetByID() http.HandlerFunc {
 			return
 		}
 
-		tx, err := h.repo.GetByID(r.Context(), id)
+		userId := r.Context().Value(auth.UserIdKey).(int64)
+
+		tx, err := h.repo.GetByID(r.Context(), userId, id)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				h.logger.Warn("transaction not found", "id", id)
@@ -210,6 +218,8 @@ func (h *TransactionHandler) Update() http.HandlerFunc {
 			return
 		}
 
+		userId := r.Context().Value(auth.UserIdKey).(int64)
+
 		var tx models.Transaction
 		if err := json.NewDecoder(r.Body).Decode(&tx); err != nil {
 			h.logger.Warn("failed to decode request body", "error", err)
@@ -223,7 +233,7 @@ func (h *TransactionHandler) Update() http.HandlerFunc {
 			return
 		}
 
-		if err := h.repo.Update(r.Context(), id, tx); err != nil {
+		if err := h.repo.Update(r.Context(), userId, id, tx); err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
 				h.logger.Warn("transaction not found for update", "id", id)
 				http.Error(w, "not found", http.StatusNotFound)
@@ -234,7 +244,7 @@ func (h *TransactionHandler) Update() http.HandlerFunc {
 			return
 		}
 
-		updatedTx, err := h.repo.GetByID(r.Context(), id)
+		updatedTx, err := h.repo.GetByID(r.Context(), userId, id)
 		if err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
 				h.logger.Warn("transaction disappeared after update", "id", id)
@@ -264,6 +274,8 @@ func (h *TransactionHandler) Delete() http.HandlerFunc {
 			return
 		}
 
+		userId := r.Context().Value(auth.UserIdKey).(int64)
+
 		idStr := r.PathValue("id")
 		if idStr == "" {
 			h.logger.Warn("missing id")
@@ -278,7 +290,7 @@ func (h *TransactionHandler) Delete() http.HandlerFunc {
 			return
 		}
 
-		if err := h.repo.Delete(r.Context(), id); err != nil {
+		if err := h.repo.Delete(r.Context(), userId, id); err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
 				h.logger.Warn("transaction not found for delete", "id", id)
 				http.Error(w, "not found", http.StatusNotFound)
@@ -303,7 +315,9 @@ func (h *TransactionHandler) GetBalance() http.HandlerFunc {
 			return
 		}
 
-		balance, err := h.repo.GetBalance(r.Context())
+		userId := r.Context().Value(auth.UserIdKey).(int64)
+
+		balance, err := h.repo.GetBalance(r.Context(), userId)
 		if err != nil {
 			h.logger.Error("failed to get balance", "error", err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -326,6 +340,8 @@ func (h *TransactionHandler) GetCategoryStats() http.HandlerFunc {
 			return
 		}
 		defer r.Body.Close()
+
+		userId := r.Context().Value(auth.UserIdKey).(int64)
 
 		startDateStr := r.URL.Query().Get("start_date")
 		endDateStr := r.URL.Query().Get("end_date")
@@ -350,7 +366,7 @@ func (h *TransactionHandler) GetCategoryStats() http.HandlerFunc {
 			endDate = t
 		}
 
-		stats, err := h.repo.GetStatsByCategory(r.Context(), startDate, endDate)
+		stats, err := h.repo.GetStatsByCategory(r.Context(), userId, startDate, endDate)
 		if err != nil {
 			h.logger.Error("failed to get stats by category", "error", err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -361,5 +377,93 @@ func (h *TransactionHandler) GetCategoryStats() http.HandlerFunc {
 		if err := json.NewEncoder(w).Encode(stats); err != nil {
 			h.logger.Error("failed to encode response", "error", err)
 		}
+	}
+}
+
+func (h *TransactionHandler) CreateUser() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			h.logger.Warn("method not allowed", "method", r.Method, "url", r.URL.Path)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		defer r.Body.Close()
+
+		var req models.RegisterRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			h.logger.Error("failed to decode request body", "error", err)
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+
+		if req.Email == "" || req.Name == "" || req.Password == "" {
+			h.logger.Warn("missing required fields", "email", req.Email, "name", req.Name)
+			http.Error(w, "missing required fields", http.StatusBadRequest)
+			return
+		}
+
+		hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+		if err != nil {
+			h.logger.Error("failed to hash password", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		passwordHash := string(hashedPassword)
+
+		userID, err := h.repo.CreateUser(r.Context(), req.Email, req.Name, passwordHash)
+		if err != nil {
+			h.logger.Error("failed to create user", "error", err)
+			http.Error(w, "user already exists or invalid data", http.StatusConflict)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		if err := json.NewEncoder(w).Encode(map[string]int64{"id": userID}); err != nil {
+			h.logger.Error("failed to encode response", "error", err)
+		}
+	}
+}
+
+func (h *TransactionHandler) LoginHandler() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		defer r.Body.Close()
+
+		var req models.LoginRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+
+		if req.Email == "" || req.Password == "" {
+			http.Error(w, "missing fields", http.StatusBadRequest)
+			return
+		}
+
+		user, err := h.repo.GetUserByEmail(r.Context(), req.Email)
+		if err != nil || user == nil {
+			http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			return
+		}
+
+		if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+			http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			return
+		}
+
+		token, err := auth.GenerateToken(user.ID)
+		if err != nil {
+			h.logger.Error("failed to generate token", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]string{"token": token})
 	}
 }

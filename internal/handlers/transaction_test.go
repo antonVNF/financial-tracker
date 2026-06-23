@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"financial-tracker/internal/auth"
 	"financial-tracker/internal/models"
 	"financial-tracker/internal/repository"
 	"io"
@@ -18,38 +19,63 @@ import (
 )
 
 type mockRepo struct {
-	balance       float64
-	getBalanceErr error
-	createErr     error
-	getAllResult  []models.Transaction
-	getAllErr     error
-	getByIdErr    error
-	getByIdResult *models.Transaction
-	updateErr     error
-	deleteErr     error
-	lastDeletedID int64
+	balance          float64
+	getBalanceErr    error
+	createResult     models.Transaction
+	createErr        error
+	getAllResult     []models.Transaction
+	getAllErr        error
+	getByIdErr       error
+	getByIdResult    *models.Transaction
+	updateErr        error
+	deleteErr        error
+	lastDeletedID    int64
+	createUserResult int64
+	createUserErr    error
+	getUserResult    *models.User
+	getUserErr       error
 }
 
-func (m *mockRepo) GetBalance(ctx context.Context) (float64, error) {
-	return m.balance, m.getBalanceErr
+func addUserID(req *http.Request, userID int64) *http.Request {
+	ctx := context.WithValue(req.Context(), auth.UserIdKey, userID)
+	return req.WithContext(ctx)
 }
 
-func (m *mockRepo) Create(ctx context.Context, tx models.Transaction) error { return m.createErr }
-func (m *mockRepo) GetAll(ctx context.Context, filter models.TransactionFilter) ([]models.Transaction, error) {
+func (m *mockRepo) Create(ctx context.Context, tx models.Transaction, userId int64) (models.Transaction, error) {
+	return m.createResult, m.createErr
+}
+
+func (m *mockRepo) GetAll(ctx context.Context, filter models.TransactionFilter, userId int64) ([]models.Transaction, error) {
 	return m.getAllResult, m.getAllErr
 }
-func (m *mockRepo) GetByID(ctx context.Context, id int64) (*models.Transaction, error) {
+
+func (m *mockRepo) GetByID(ctx context.Context, userId int64, id int64) (*models.Transaction, error) {
 	return m.getByIdResult, m.getByIdErr
 }
-func (m *mockRepo) Update(ctx context.Context, id int64, tx models.Transaction) error {
+
+func (m *mockRepo) Update(ctx context.Context, userId int64, id int64, tx models.Transaction) error {
 	return m.updateErr
 }
-func (m *mockRepo) Delete(ctx context.Context, id int64) error {
+
+func (m *mockRepo) Delete(ctx context.Context, userId int64, id int64) error {
 	m.lastDeletedID = id
 	return m.deleteErr
 }
-func (m *mockRepo) GetStatsByCategory(ctx context.Context, start, end time.Time) ([]models.CategoryStat, error) {
+
+func (m *mockRepo) GetBalance(ctx context.Context, userId int64) (float64, error) {
+	return m.balance, m.getBalanceErr
+}
+
+func (m *mockRepo) GetStatsByCategory(ctx context.Context, userId int64, start, end time.Time) ([]models.CategoryStat, error) {
 	return nil, nil
+}
+
+func (m *mockRepo) CreateUser(ctx context.Context, email, name, passwordHash string) (int64, error) {
+	return m.createUserResult, m.createUserErr
+}
+
+func (m *mockRepo) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
+	return m.getUserResult, m.getUserErr
 }
 
 func TestGetBalanceHandler(t *testing.T) {
@@ -58,6 +84,7 @@ func TestGetBalanceHandler(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).GetBalance()
 
 	req := httptest.NewRequest("GET", "/balance", nil)
+	req = addUserID(req, 1)
 	w := httptest.NewRecorder()
 
 	handler.ServeHTTP(w, req)
@@ -71,13 +98,14 @@ func TestGetBalanceHandler(t *testing.T) {
 }
 
 func TestCreate(t *testing.T) {
-	mock := &mockRepo{createErr: nil}
+	tx := models.Transaction{Amount: 100, Category: "Food", Date: time.Now()}
+	mock := &mockRepo{createErr: nil, createResult: tx}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	handler := NewTransactionHandler(mock, logger).Create()
 
-	tx := models.Transaction{Amount: 100, Category: "Food", Date: time.Now()}
 	body, _ := json.Marshal(tx)
 	req := httptest.NewRequest("POST", "/transactions", bytes.NewReader(body))
+	req = addUserID(req, 1)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -100,6 +128,7 @@ func TestGetAll(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).GetAll()
 
 	req := httptest.NewRequest("GET", "/transactions?limit=10&offset=0", nil)
+	req = addUserID(req, 1)
 	w := httptest.NewRecorder()
 
 	handler.ServeHTTP(w, req)
@@ -119,6 +148,7 @@ func TestGetById(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).GetByID()
 
 	req := httptest.NewRequest("GET", "/transactions/{id}", nil)
+	req = addUserID(req, 1)
 	req.SetPathValue("id", "1")
 	w := httptest.NewRecorder()
 
@@ -150,6 +180,8 @@ func TestUpdate(t *testing.T) {
 	}
 	body, _ := json.Marshal(tx)
 	req := httptest.NewRequest("PUT", "/transactions/{id}", bytes.NewReader(body))
+	req = addUserID(req, 1)
+
 	req.SetPathValue("id", "1")
 	req.Header.Set("Content-Type", "application/json")
 
@@ -172,6 +204,8 @@ func TestDelete_Success(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).Delete()
 
 	req := httptest.NewRequest("DELETE", "/transactions/1", nil)
+	req = addUserID(req, 1)
+
 	req.SetPathValue("id", "1")
 	w := httptest.NewRecorder()
 
@@ -187,6 +221,7 @@ func TestDelete_NotFound(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).Delete()
 
 	req := httptest.NewRequest("DELETE", "/transactions/1", nil)
+	req = addUserID(req, 1)
 	req.SetPathValue("id", "1")
 	w := httptest.NewRecorder()
 
@@ -201,6 +236,8 @@ func TestDelete_InternalError(t *testing.T) {
 	handler := NewTransactionHandler(mock, logger).Delete()
 
 	req := httptest.NewRequest("DELETE", "/transactions/1", nil)
+	req = addUserID(req, 1)
+
 	req.SetPathValue("id", "1")
 	w := httptest.NewRecorder()
 
