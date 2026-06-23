@@ -2,29 +2,34 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"financial-tracker/internal/models"
 	"fmt"
-	"log"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type TransactionRepository interface {
-	Create(ctx context.Context, tx models.Transaction) error
+	Create(ctx context.Context, tx models.Transaction, userId int64) (models.Transaction, error)
 
-	GetAll(ctx context.Context, filter models.TransactionFilter) ([]models.Transaction, error)
+	GetAll(ctx context.Context, filter models.TransactionFilter, userId int64) ([]models.Transaction, error)
 
-	GetByID(ctx context.Context, id int64) (*models.Transaction, error)
+	GetByID(ctx context.Context, userId int64, id int64) (*models.Transaction, error)
 
-	Update(ctx context.Context, id int64, tx models.Transaction) error
+	Update(ctx context.Context, userId int64, id int64, tx models.Transaction) error
 
-	Delete(ctx context.Context, id int64) error
+	Delete(ctx context.Context, userId int64, id int64) error
 
-	GetBalance(ctx context.Context) (float64, error)
+	GetBalance(ctx context.Context, userId int64) (float64, error)
 
-	GetStatsByCategory(ctx context.Context, start, end time.Time) ([]models.CategoryStat, error)
+	GetStatsByCategory(ctx context.Context, userId int64, start, end time.Time) ([]models.CategoryStat, error)
+
+	CreateUser(ctx context.Context, email string, name string, passwordHash string) (int64, error)
+
+	GetUserByEmail(ctx context.Context, email string) (*models.User, error)
 }
 
 type PostgresRepo struct {
@@ -39,44 +44,42 @@ func NewPostgresRepo(pool *pgxpool.Pool, logger *slog.Logger) *PostgresRepo {
 	}
 }
 
-func (r *PostgresRepo) Create(ctx context.Context, tx models.Transaction) error {
-	sql := `INSERT INTO transactions (amount, category, description, date, type, created_at) VALUES ($1, $2, $3, $4,$5, $6)`
-	_, err := r.db.Exec(ctx, sql, tx.Amount, tx.Category, tx.Description, tx.Date, tx.Type, tx.CreatedAt)
-	if err != nil {
-		log.Printf("Error inserting transaction: %v", err)
-	}
-
-	return err
+func (r *PostgresRepo) Create(ctx context.Context, tx models.Transaction, userId int64) (models.Transaction, error) {
+	sql := `INSERT INTO transactions (amount, type, category, description, date, user_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            RETURNING id, user_id, created_at`
+	err := r.db.QueryRow(ctx, sql,
+		tx.Amount, tx.Type, tx.Category, tx.Description, tx.Date, userId).
+		Scan(&tx.ID, &tx.UserId, &tx.CreatedAt)
+	return tx, err
 }
 
-func (r *PostgresRepo) GetAll(ctx context.Context, filter models.TransactionFilter) ([]models.Transaction, error) {
-	sql := `
-		SELECT id, amount, type, category, description, date, created_at FROM transactions WHERE 1=1
-	`
-	args := []interface{}{}
-	argsId := 1
+func (r *PostgresRepo) GetAll(ctx context.Context, filter models.TransactionFilter, userId int64) ([]models.Transaction, error) {
+	sql := `SELECT id, amount, type, category, description, date, user_id, created_at
+	        FROM transactions
+	        WHERE user_id = $1`
+	args := []interface{}{userId}
+	argIdx := 2
+
 	if filter.Category != "" {
-		sql += fmt.Sprintf(" AND category = $%d", argsId)
+		sql += fmt.Sprintf(" AND category = $%d", argIdx)
 		args = append(args, filter.Category)
-		argsId++
+		argIdx++
 	}
-
 	if filter.Type != "" {
-		sql += fmt.Sprintf(" AND type = $%d", argsId)
+		sql += fmt.Sprintf(" AND type = $%d", argIdx)
 		args = append(args, filter.Type)
-		argsId++
+		argIdx++
 	}
-
 	if filter.StartDate != nil && !filter.StartDate.IsZero() {
-		sql += fmt.Sprintf(" AND date >= $%d", argsId)
+		sql += fmt.Sprintf(" AND date >= $%d", argIdx)
 		args = append(args, *filter.StartDate)
-		argsId++
+		argIdx++
 	}
-
 	if filter.EndDate != nil && !filter.EndDate.IsZero() {
-		sql += fmt.Sprintf(" AND date <= $%d", argsId)
+		sql += fmt.Sprintf(" AND date <= $%d", argIdx)
 		args = append(args, *filter.EndDate)
-		argsId++
+		argIdx++
 	}
 
 	order := "DESC"
@@ -86,14 +89,14 @@ func (r *PostgresRepo) GetAll(ctx context.Context, filter models.TransactionFilt
 	sql += fmt.Sprintf(" ORDER BY date %s", order)
 
 	if filter.Limit > 0 {
-		sql += fmt.Sprintf(" LIMIT $%d", argsId)
+		sql += fmt.Sprintf(" LIMIT $%d", argIdx)
 		args = append(args, filter.Limit)
-		argsId++
+		argIdx++
 	}
 	if filter.Offset > 0 {
-		sql += fmt.Sprintf(" OFFSET $%d", argsId)
+		sql += fmt.Sprintf(" OFFSET $%d", argIdx)
 		args = append(args, filter.Offset)
-		argsId++
+		argIdx++
 	}
 
 	rows, err := r.db.Query(ctx, sql, args...)
@@ -101,109 +104,131 @@ func (r *PostgresRepo) GetAll(ctx context.Context, filter models.TransactionFilt
 		return nil, err
 	}
 	defer rows.Close()
+
 	result := []models.Transaction{}
 	for rows.Next() {
-		var transaction models.Transaction
-		err := rows.Scan(&transaction.ID, &transaction.Amount, &transaction.Type, &transaction.Category, &transaction.Description, &transaction.Date, &transaction.CreatedAt)
-		if err != nil {
+		var tx models.Transaction
+		if err := rows.Scan(&tx.ID, &tx.Amount, &tx.Type, &tx.Category,
+			&tx.Description, &tx.Date, &tx.UserId, &tx.CreatedAt); err != nil {
 			return nil, err
 		}
-		result = append(result, transaction)
+		result = append(result, tx)
 	}
-	return result, nil
+	return result, rows.Err()
 }
 
-func (r *PostgresRepo) GetByID(ctx context.Context, id int64) (*models.Transaction, error) {
-	sql := `SELECT id, amount, type, category, description, date, created_at FROM transactions WHERE id = $1`
-	var transactions models.Transaction
-	err := r.db.QueryRow(ctx, sql, id).Scan(
-		&transactions.ID,
-		&transactions.Amount,
-		&transactions.Type,
-		&transactions.Category,
-		&transactions.Description,
-		&transactions.Date,
-		&transactions.CreatedAt,
+func (r *PostgresRepo) GetByID(ctx context.Context, userId int64, id int64) (*models.Transaction, error) {
+	sql := `SELECT id, amount, type, category, description, date, user_id, created_at
+	        FROM transactions
+	        WHERE user_id = $1 AND id = $2`
+	var tx models.Transaction
+	err := r.db.QueryRow(ctx, sql, userId, id).Scan(
+		&tx.ID, &tx.Amount, &tx.Type, &tx.Category,
+		&tx.Description, &tx.Date, &tx.UserId, &tx.CreatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
-	return &transactions, nil
+	return &tx, nil
 }
 
-func (r *PostgresRepo) Update(ctx context.Context, id int64, tx models.Transaction) error {
-	sql := `UPDATE  transactions
-			SET amount = $2, type = $3, category = $4, description = $5, date = $6
-			WHERE id = $1`
-
-	result, err := r.db.Exec(ctx, sql, id, tx.Amount, tx.Type, tx.Category, tx.Description, tx.Date)
+func (r *PostgresRepo) Update(ctx context.Context, userId int64, id int64, tx models.Transaction) error {
+	sql := `UPDATE transactions
+	        SET amount = $3, type = $4, category = $5, description = $6, date = $7
+	        WHERE user_id = $1 AND id = $2`
+	result, err := r.db.Exec(ctx, sql, userId, id,
+		tx.Amount, tx.Type, tx.Category, tx.Description, tx.Date)
 	if err != nil {
-		log.Printf("Error updating transaction: %v", err)
+		r.logger.Error("failed to update transaction", "error", err)
 		return err
 	}
-	rowsAffected := result.RowsAffected()
-	if rowsAffected == 0 {
+	if result.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return err
-}
-
-func (r *PostgresRepo) Delete(ctx context.Context, id int64) error {
-	sql := `DELETE FROM transactions WHERE id = $1`
-
-	result, err := r.db.Exec(ctx, sql, id)
-	if err != nil {
-		return err
-	}
-
-	rowsAffected := result.RowsAffected()
-
-	if rowsAffected == 0 {
-		return ErrNotFound
-	}
-
 	return nil
 }
 
-func (r *PostgresRepo) GetBalance(ctx context.Context) (float64, error) {
-	sql := `SELECT COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END), 0) FROM transactions`
+func (r *PostgresRepo) Delete(ctx context.Context, userId int64, id int64) error {
+	sql := `DELETE FROM transactions WHERE user_id = $1 AND id = $2`
+	result, err := r.db.Exec(ctx, sql, userId, id)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
+func (r *PostgresRepo) GetBalance(ctx context.Context, userId int64) (float64, error) {
+	sql := `SELECT COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END), 0)
+	        FROM transactions WHERE user_id = $1`
 	var balance float64
-
-	err := r.db.QueryRow(ctx, sql).Scan(&balance)
+	err := r.db.QueryRow(ctx, sql, userId).Scan(&balance)
 	if err != nil {
 		return 0, err
 	}
-
 	return balance, nil
 }
 
-func (r *PostgresRepo) GetStatsByCategory(ctx context.Context, start, end time.Time) ([]models.CategoryStat, error) {
-	sql := `SELECT category, SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END) AS total,
- 	COUNT(*) AS count
-	FROM transactions
-	WHERE ($1::date = '0001-01-01'::date OR date >= $1::date)
-  	AND ($2::date = '0001-01-01'::date OR date <= $2::date)	
-	GROUP BY category
-	ORDER BY category
-	`
-	rows, err := r.db.Query(ctx, sql, start, end)
+func (r *PostgresRepo) GetStatsByCategory(ctx context.Context, userId int64, start, end time.Time) ([]models.CategoryStat, error) {
+	sql := `SELECT category,
+	               SUM(CASE WHEN type = 'income' THEN amount ELSE -amount END) AS total,
+	               COUNT(*) AS count
+	        FROM transactions
+	        WHERE user_id = $1
+	          AND ($2::date = '0001-01-01'::date OR date >= $2::date)
+	          AND ($3::date = '0001-01-01'::date OR date <= $3::date)
+	        GROUP BY category
+	        ORDER BY category`
+	rows, err := r.db.Query(ctx, sql, userId, start, end)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	result := []models.CategoryStat{}
-
 	for rows.Next() {
-		var category string
+		var cat string
 		var total float64
 		var count int
-		if err := rows.Scan(&category, &total, &count); err != nil {
+		if err := rows.Scan(&cat, &total, &count); err != nil {
 			return nil, err
 		}
-		result = append(result, models.CategoryStat{Category: category, Total: total, Count: count})
+		result = append(result, models.CategoryStat{
+			Category: cat,
+			Total:    total,
+			Count:    count,
+		})
 	}
+	return result, rows.Err()
+}
 
-	return result, nil
+func (r *PostgresRepo) CreateUser(ctx context.Context, email, name, passwordHash string) (int64, error) {
+	sql := `INSERT INTO users (email, name, password_hash) VALUES ($1, $2, $3) RETURNING id`
+	var id int64
+	err := r.db.QueryRow(ctx, sql, email, name, passwordHash).Scan(&id)
+	if err != nil {
+		r.logger.Error("failed to create user", "email", email, "error", err)
+		return 0, err
+	}
+	return id, nil
+}
+
+func (r *PostgresRepo) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
+	sql := `SELECT id, email, name, password_hash, created_at FROM users WHERE email = $1`
+	var user models.User
+	err := r.db.QueryRow(ctx, sql, email).Scan(
+		&user.ID, &user.Email, &user.Name, &user.PasswordHash, &user.CreatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &user, nil
 }
