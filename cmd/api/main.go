@@ -4,6 +4,7 @@ import (
 	"context"
 	"financial-tracker/internal/auth"
 	"financial-tracker/internal/handlers"
+	"financial-tracker/internal/middleware"
 	"financial-tracker/internal/repository"
 	"fmt"
 	"log"
@@ -57,23 +58,25 @@ func main() {
 
 	handler := handlers.NewTransactionHandler(repo, logger)
 
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	handlerWithCORS := middleware.CORS(mux)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	http.HandleFunc("POST /transactions", auth.AuthMiddleware(handler.Create()))
-	http.HandleFunc("GET /transactions", auth.AuthMiddleware(handler.GetAll()))
-	http.HandleFunc("GET /transactions/{id}", auth.AuthMiddleware(handler.GetByID()))
-	http.HandleFunc("PUT /transactions/{id}", auth.AuthMiddleware(handler.Update()))
-	http.HandleFunc("DELETE /transactions/{id}", auth.AuthMiddleware(handler.Delete()))
-	http.HandleFunc("GET /balance", auth.AuthMiddleware(handler.GetBalance()))
-	http.HandleFunc("GET /stats/categories", auth.AuthMiddleware(handler.GetCategoryStats()))
-	http.HandleFunc("POST /registration", handler.CreateUser())
-	http.HandleFunc("POST /login", handler.LoginHandler())
+	mux.HandleFunc("POST /transactions", auth.AuthMiddleware(handler.Create()))
+	mux.HandleFunc("GET /transactions", auth.AuthMiddleware(handler.GetAll()))
+	mux.HandleFunc("GET /transactions/{id}", auth.AuthMiddleware(handler.GetByID()))
+	mux.HandleFunc("PUT /transactions/{id}", auth.AuthMiddleware(handler.Update()))
+	mux.HandleFunc("DELETE /transactions/{id}", auth.AuthMiddleware(handler.Delete()))
+	mux.HandleFunc("GET /balance", auth.AuthMiddleware(handler.GetBalance()))
+	mux.HandleFunc("GET /stats/categories", auth.AuthMiddleware(handler.GetCategoryStats()))
+	mux.HandleFunc("POST /registration", handler.CreateUser())
+	mux.HandleFunc("POST /login", handler.LoginHandler())
 
-	srv := http.Server{Addr: ":8080", Handler: nil}
+	srv := http.Server{Addr: ":8080", Handler: handlerWithCORS}
 
 	go func() {
 		log.Println("Listening on port 8080")
