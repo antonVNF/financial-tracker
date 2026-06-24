@@ -7,14 +7,14 @@ import (
 )
 
 type Transaction struct {
-	ID          int64     `db:"id" json:"id"`
-	Amount      float64   `db:"amount" json:"amount"`
-	Type        string    `db:"type" json:"type"`
-	Category    string    `db:"category" json:"category"`
-	Description string    `db:"description" json:"description"`
-	Date        time.Time `db:"date" json:"date"`
-	UserId      int64     `db:"user_id" json:"userId"`
-	CreatedAt   time.Time `db:"created_at" json:"created_at"`
+	ID          int64     `json:"id" db:"id"`
+	Amount      float64   `json:"amount" db:"amount" validate:"required,gt=0"`
+	Type        string    `json:"type" db:"type" validate:"required,oneof=income expense"`
+	Category    string    `json:"category" db:"category" validate:"required"`
+	Description string    `json:"description" db:"description"`
+	Date        time.Time `json:"date" db:"date" validate:"required"`
+	UserId      int64     `json:"userId" db:"user_id"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
 }
 
 type TransactionFilter struct {
@@ -43,14 +43,14 @@ type User struct {
 }
 
 type RegisterRequest struct {
-	Email    string `json:"email"`
-	Name     string `json:"name"`
-	Password string `json:"password"`
+	Email    string `json:"email" validate:"required,email"`
+	Name     string `json:"name" validate:"required"`
+	Password string `json:"password" validate:"required,min=6"`
 }
 
 type LoginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required"`
 }
 
 type Claims struct {

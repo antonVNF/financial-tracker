@@ -15,9 +15,22 @@ import (
 	"syscall"
 	"time"
 
+	_ "financial-tracker/docs"
+
+	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
+	httpSwagger "github.com/swaggo/http-swagger"
 )
+
+// @title Financial Tracker API
+// @version 1.0
+// @description API для учёта личных финансов
+// @host localhost:8080
+// @BasePath /
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
 
 func main() {
 	ctx := context.Background()
@@ -25,6 +38,8 @@ func main() {
 	envCheck := godotenv.Load(".env")
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	var validate = validator.New()
 
 	if err := envCheck; err != nil {
 		log.Fatal(err)
@@ -56,7 +71,7 @@ func main() {
 
 	var repo = repository.NewPostgresRepo(pool, logger)
 
-	handler := handlers.NewTransactionHandler(repo, logger)
+	handler := handlers.NewTransactionHandler(repo, logger, validate)
 
 	mux := http.NewServeMux()
 	handlerWithCORS := middleware.CORS(mux)
@@ -65,6 +80,7 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(`{"status":"ok"}`))
 	})
+	mux.HandleFunc("GET /swagger/{any}", httpSwagger.WrapHandler)
 
 	mux.HandleFunc("POST /transactions", auth.AuthMiddleware(handler.Create()))
 	mux.HandleFunc("GET /transactions", auth.AuthMiddleware(handler.GetAll()))

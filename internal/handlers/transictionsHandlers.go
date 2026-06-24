@@ -11,18 +11,32 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-playground/validator/v10"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type TransactionHandler struct {
-	repo   repository.TransactionRepository
-	logger *slog.Logger
+	repo     repository.TransactionRepository
+	logger   *slog.Logger
+	validate *validator.Validate
 }
 
-func NewTransactionHandler(repo repository.TransactionRepository, logger *slog.Logger) *TransactionHandler {
-	return &TransactionHandler{repo: repo, logger: logger}
+func NewTransactionHandler(repo repository.TransactionRepository, logger *slog.Logger, validate *validator.Validate) *TransactionHandler {
+	return &TransactionHandler{repo: repo, logger: logger, validate: validate}
 }
+
+// Create godoc
+// @Summary Создать транзакцию
+// @Security BearerAuth
+// @Tags transactions
+// @Accept json
+// @Produce json
+// @Param request body models.Transaction true "Данные транзакции"
+// @Success 201 {object} models.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transactions [post]
 
 func (h *TransactionHandler) Create() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +54,12 @@ func (h *TransactionHandler) Create() http.HandlerFunc {
 		if err := json.NewDecoder(r.Body).Decode(&tx); err != nil {
 			h.logger.Warn("failed to decode request body", "error", err)
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if err := h.validate.Struct(tx); err != nil {
+			h.logger.Warn("validation failed", "error", err)
+			http.Error(w, "Invalid transaction data: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 
@@ -62,6 +82,24 @@ func (h *TransactionHandler) Create() http.HandlerFunc {
 		}
 	}
 }
+
+// GetAll godoc
+// @Summary Получить список транзакций
+// @Security BearerAuth
+// @Tags transactions
+// @Accept json
+// @Produce json
+// @Param category query string false "Фильтр по категории"
+// @Param type query string false "Фильтр по типу (income/expense)"
+// @Param startDate query string false "Начальная дата (YYYY-MM-DD)"
+// @Param endDate query string false "Конечная дата (YYYY-MM-DD)"
+// @Param limit query int false "Количество записей (по умолчанию 10)"
+// @Param offset query int false "Смещение для пагинации"
+// @Param order query string false "Сортировка по дате (asc/desc, по умолчанию desc)"
+// @Success 200 {array} models.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transactions [get]
 
 func (h *TransactionHandler) GetAll() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +186,19 @@ func (h *TransactionHandler) GetAll() http.HandlerFunc {
 	}
 }
 
+// GetByID godoc
+// @Summary Получить транзакцию по ID
+// @Security BearerAuth
+// @Tags transactions
+// @Accept json
+// @Produce json
+// @Param id path int true "ID транзакции"
+// @Success 200 {object} models.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transactions/{id} [get]
+
 func (h *TransactionHandler) GetByID() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -193,6 +244,20 @@ func (h *TransactionHandler) GetByID() http.HandlerFunc {
 		}
 	}
 }
+
+// Update godoc
+// @Summary Обновить транзакцию
+// @Security BearerAuth
+// @Tags transactions
+// @Accept json
+// @Produce json
+// @Param id path int true "ID транзакции"
+// @Param request body models.Transaction true "Данные транзакции"
+// @Success 200 {object} models.Transaction
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transactions/{id} [put]
 
 func (h *TransactionHandler) Update() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +329,19 @@ func (h *TransactionHandler) Update() http.HandlerFunc {
 	}
 }
 
+// Delete godoc
+// @Summary Удалить транзакцию
+// @Security BearerAuth
+// @Tags transactions
+// @Accept json
+// @Produce json
+// @Param id path int true "ID транзакции"
+// @Success 204 "No Content"
+// @Failure 400 {object} map[string]string
+// @Failure 404 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /transactions/{id} [delete]
+
 func (h *TransactionHandler) Delete() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -305,6 +383,16 @@ func (h *TransactionHandler) Delete() http.HandlerFunc {
 	}
 }
 
+// GetBalance godoc
+// @Summary Получить текущий баланс
+// @Security BearerAuth
+// @Tags balance
+// @Accept json
+// @Produce json
+// @Success 200 {object} map[string]float64
+// @Failure 500 {object} map[string]string
+// @Router /balance [get]
+
 func (h *TransactionHandler) GetBalance() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -331,6 +419,19 @@ func (h *TransactionHandler) GetBalance() http.HandlerFunc {
 		}
 	}
 }
+
+// GetCategoryStats godoc
+// @Summary Получить статистику по категориям за период
+// @Security BearerAuth
+// @Tags stats
+// @Accept json
+// @Produce json
+// @Param start_date query string false "Начальная дата (YYYY-MM-DD)"
+// @Param end_date query string false "Конечная дата (YYYY-MM-DD)"
+// @Success 200 {array} models.CategoryStat
+// @Failure 400 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /stats/categories [get]
 
 func (h *TransactionHandler) GetCategoryStats() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -380,6 +481,18 @@ func (h *TransactionHandler) GetCategoryStats() http.HandlerFunc {
 	}
 }
 
+// CreateUser godoc
+// @Summary Регистрация нового пользователя
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body models.RegisterRequest true "Данные пользователя"
+// @Success 201 {object} map[string]int64
+// @Failure 400 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /registration [post]
+
 func (h *TransactionHandler) CreateUser() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -396,9 +509,9 @@ func (h *TransactionHandler) CreateUser() http.HandlerFunc {
 			return
 		}
 
-		if req.Email == "" || req.Name == "" || req.Password == "" {
-			h.logger.Warn("missing required fields", "email", req.Email, "name", req.Name)
-			http.Error(w, "missing required fields", http.StatusBadRequest)
+		if err := h.validate.Struct(req); err != nil {
+			h.logger.Warn("validation failed", "error", err)
+			http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 
@@ -425,6 +538,18 @@ func (h *TransactionHandler) CreateUser() http.HandlerFunc {
 	}
 }
 
+// LoginHandler godoc
+// @Summary Авторизация пользователя
+// @Tags auth
+// @Accept json
+// @Produce json
+// @Param request body models.LoginRequest true "Учётные данные"
+// @Success 200 {object} map[string]string
+// @Failure 400 {object} map[string]string
+// @Failure 401 {object} map[string]string
+// @Failure 500 {object} map[string]string
+// @Router /login [post]
+
 func (h *TransactionHandler) LoginHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -439,8 +564,9 @@ func (h *TransactionHandler) LoginHandler() http.HandlerFunc {
 			return
 		}
 
-		if req.Email == "" || req.Password == "" {
-			http.Error(w, "missing fields", http.StatusBadRequest)
+		if err := h.validate.Struct(req); err != nil {
+			h.logger.Warn("validation failed", "error", err)
+			http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 
